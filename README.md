@@ -101,6 +101,18 @@ The `pentestkit-package` input is mainly for PTK Agent CI and release
 validation. Normal users should select an exact published version through
 `pentestkit-version`.
 
+### Native SAST coverage in `pentestkit@10.0.0`
+
+In some automated browser journeys, native SAST collection can finish with
+partial coverage even when findings export succeeds. Exported findings remain
+available for review, but they do not establish complete SAST analysis. The
+Action can return success in this case because the installed CLI's strict
+requirements check the bridge, export and planned work; `fail-on` applies to
+finding severity. CI jobs that require complete native coverage should inspect
+`ptk-lifecycle.json` or `ptk-lifecycle-normalized.json` in the Action artifacts,
+including `terminalEvidence.nativeCompletion` and the selected engine states.
+See the [Agent 10.0.0 release notes](https://github.com/ptklabs/ptk-agent/blob/main/docs/npm/release-notes-10.0.0.md).
+
 ## Outputs
 
 | Output | Purpose |
