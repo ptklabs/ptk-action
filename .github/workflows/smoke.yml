@@ -6,7 +6,7 @@ on:
       pentestkit-version:
         description: Exact published pentestkit version with macro support (Agent CLI and bundled Auto adapters)
         required: true
-        default: 9.9.9
+        default: 10.0.0
         type: string
 
 permissions:

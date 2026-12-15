@@ -32,6 +32,51 @@ function temporaryDirectory(t) {
   return resolved;
 }
 
+test('auth macro and verifier use existing workspace-contained file checks', t => {
+  const workspace = temporaryDirectory(t);
+  for (const name of ['login.json', 'verify.json']) fs.writeFileSync(path.join(workspace, name), '{}');
+  const context = { workspace, workingDirectory: workspace };
+  assert.deepEqual(parseExtraArgs('--auth-macro-file\nlogin.json\n--auth-verification-file\nverify.json\n--auth-macro-format\nauto', context), [
+    '--auth-macro-file', path.join(workspace, 'login.json'), '--auth-verification-file', path.join(workspace, 'verify.json'), '--auth-macro-format', 'auto'
+  ]);
+  assert.throws(() => parseExtraArgs('--auth-macro-file\n../outside.json', context));
+  assert.throws(() => parseExtraArgs('--auth-macro-format\nunsupported', context));
+});
+
+test('profile files preserve containment and are passed by path, never contents', t => {
+  const workspace = temporaryDirectory(t);
+  const outside = temporaryDirectory(t);
+  const file = path.join(workspace, 'private profile.json');
+  const canary = 'synthetic-sensitive-profile-value';
+  fs.writeFileSync(file, JSON.stringify({ values: { answer: canary } }));
+  const context = { workspace, workingDirectory: workspace };
+  const args = parseExtraArgs('--profile-file\nprivate profile.json\n--persona\nbuyer', context);
+  assert.deepEqual(args, ['--profile-file', file, '--persona', 'buyer']);
+  assert.ok(!JSON.stringify(args).includes(canary));
+  for (const input of ['missing.json', '.', path.join(outside, 'profile.json')]) {
+    assert.throws(() => parseExtraArgs(`--profile-file\n${input}`, context));
+  }
+  fs.writeFileSync(path.join(outside, 'profile.json'), '{}');
+  fs.symlinkSync(path.join(outside, 'profile.json'), path.join(workspace, 'escaped.json'));
+  assert.throws(() => parseExtraArgs('--profile-file\nescaped.json', context), /GITHUB_WORKSPACE/);
+  assert.throws(() => parseExtraArgs('--profile-file\nprivate profile.json\n--profile-file\nprivate profile.json', context), /duplicates/);
+});
+
+test('auth macro arguments require verification and preserve continuation modes', t => {
+  const workspace = temporaryDirectory(t);
+  for (const file of ['login.json', 'verify.json', 'after.json', 'profile.json']) fs.writeFileSync(path.join(workspace, file), '{}');
+  const context = { workspace, workingDirectory: workspace };
+  const pair = '--auth-macro-file\nlogin.json\n--auth-verification-file\nverify.json';
+  assert.throws(() => parseExtraArgs('--auth-macro-file\nlogin.json', context), /supplied together/);
+  assert.throws(() => parseExtraArgs('--auth-verification-file\nverify.json', context), /supplied together/);
+  assert.throws(() => parseExtraArgs('--auth-macro-format\nauto', context), /requires/);
+  assert.throws(() => parseExtraArgs(`${pair}\n--macro-file\nlogin.json`, context), /exclusive/);
+  const args = parseExtraArgs(`${pair}\n--scenario\nafter.json\n--profile-file\nprofile.json\n--agent-mode\nprovider\n--agent-provider\ncodex`, context);
+  assert.ok(args.includes('--scenario'));
+  assert.ok(args.includes('--profile-file'));
+  assert.ok(args.includes('--agent-provider'));
+});
+
 test('parses booleans, exact versions, engines, and thresholds without loose package specs', () => {
   assert.equal(parseBoolean('TRUE', 'value'), true);
   assert.equal(parseBoolean('false', 'value'), false);
@@ -409,7 +454,7 @@ test('isolates npm user configuration and pins the official registry', t => {
   assert.equal(env.NPM_CONFIG_USERCONFIG, undefined);
 });
 
-for (const journey of ['crawler', 'macro']) test(`orchestrates a local package ${journey} scan and preserves SARIF on threshold failure`, t => {
+for (const journey of ['crawler', 'macro', 'auth-macro']) test(`orchestrates a local package ${journey} scan and preserves SARIF on threshold failure`, t => {
   const workspace = temporaryDirectory(t);
   const runnerTemp = path.join(workspace, '.runner-temp');
   fs.mkdirSync(runnerTemp);
@@ -419,6 +464,9 @@ for (const journey of ['crawler', 'macro']) test(`orchestrates a local package $
   fs.writeFileSync(githubOutput, '');
   const macro = path.join(workspace, 'recorded journey.ptk.json');
   fs.writeFileSync(macro, '{}');
+  for (const file of ['verification.json', 'profile.json', 'after-login.json']) {
+    fs.writeFileSync(path.join(workspace, file), '{}');
+  }
   const calls = [];
 
   function mockedCommand(command, args, options) {
@@ -469,7 +517,9 @@ for (const journey of ['crawler', 'macro']) test(`orchestrates a local package $
     PTK_INPUT_INSTALL_BROWSERS: 'true',
     PTK_INPUT_EXTRA_ARGS: journey === 'macro'
       ? '--macro-file\nrecorded journey.ptk.json\n--macro-format\nptk-flow'
-      : '--max-routes\n8',
+      : journey === 'auth-macro'
+        ? '--auth-macro-file\nrecorded journey.ptk.json\n--auth-verification-file\nverification.json\n--profile-file\nprofile.json\n--scenario\nafter-login.json'
+        : '--max-routes\n8',
     PTK_MACRO_SECRET_PASSWORD: 'synthetic-macro-secret',
     PTK_MACRO_VAR_SEARCH: 'synthetic-search-value'
   }, { runCommand: mockedCommand });
@@ -487,6 +537,18 @@ for (const journey of ['crawler', 'macro']) test(`orchestrates a local package $
   assert.equal(scanCall.command, 'xvfb-run');
   assert.ok(scanCall.args.includes('--require-ptk-attack-completion'));
   assert.equal(scanCall.args[scanCall.args.indexOf('--memory-mode') + 1], 'off');
+  if (journey === 'auth-macro') {
+    for (const [flag, file] of [
+      ['--auth-macro-file', 'recorded journey.ptk.json'],
+      ['--auth-verification-file', 'verification.json'],
+      ['--profile-file', 'profile.json'],
+      ['--scenario', 'after-login.json']
+    ]) assert.equal(scanCall.args[scanCall.args.indexOf(flag) + 1], path.join(workspace, file));
+    assert.equal(scanCall.env.PTK_MACRO_SECRET_PASSWORD, 'synthetic-macro-secret');
+    assert.ok(!scanCall.args.includes('--macro-file'));
+    assert.ok(!JSON.stringify(scanCall.args).includes('synthetic-macro-secret'));
+    assert.doesNotMatch(fs.readFileSync(githubOutput, 'utf8'), /synthetic-macro-secret/);
+  }
   if (journey === 'macro') {
     assert.equal(scanCall.args[scanCall.args.indexOf('--macro-file') + 1], macro);
     assert.equal(scanCall.args[scanCall.args.indexOf('--macro-format') + 1], 'ptk-flow');

@@ -41,7 +41,7 @@ inputs:
   pentestkit-version:
     description: Exact pentestkit npm version; tags and ranges are rejected.
     required: false
-    default: 9.9.8
+    default: 10.0.0
   pentestkit-package:
     description: Optional workspace-contained pentestkit .tgz for package validation before publication.
     required: false
@@ -51,7 +51,7 @@ inputs:
     required: false
     default: "true"
   extra-args:
-    description: Reviewed ptk-scan macro, crawl, scenario, authentication, and agent controls, one argument per line. Unknown, Action-owned, direct-credential, aggressive, and destructive flags are rejected; see the README.
+    description: Reviewed ptk-scan macro, auth-macro, verification/profile file, crawl, scenario, and agent controls, one argument per line. Files must remain workspace-contained. Unknown, Action-owned, direct-credential, aggressive, and destructive flags are rejected; see the README.
     required: false
     default: ""
 

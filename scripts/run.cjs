@@ -14,6 +14,10 @@ const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org/';
 const GITHUB_RUNTIME_LOCATIONS_FILE = 'github-code-scanning-runtime-findings.txt';
 const DIRECT_CREDENTIAL_FLAGS = new Set(['--username', '--password']);
 const EXTRA_ARG_SPECS = Object.freeze({
+  '--profile-file': { type: 'file' },
+  '--auth-macro-file': { type: 'file' },
+  '--auth-verification-file': { type: 'file' },
+  '--auth-macro-format': { type: 'enum', values: ['auto', 'ptk-flow', 'json', 'xml', 'zest', 'side', 'chrome-recorder'] },
   '--macro-file': { type: 'file' },
   '--macro-format': { type: 'enum', values: ['auto', 'ptk-flow', 'json', 'xml', 'zest', 'side', 'chrome-recorder'] },
   '--scenario': { type: 'file' },
@@ -64,7 +68,7 @@ function parseBoolean(value, label) {
 function parseExactSemver(value) {
   const normalized = assertText(value, 'pentestkit-version').trim();
   if (!EXACT_SEMVER.test(normalized)) {
-    fail('pentestkit-version must be an exact semantic version such as 9.9.8 or 9.9.8-rc.1; tags and ranges are not allowed');
+    fail('pentestkit-version must be an exact semantic version such as 10.0.0 or 10.0.0-rc.1; tags and ranges are not allowed');
   }
   return normalized;
 }
@@ -236,6 +240,15 @@ function parseExtraArgs(value, context = {}) {
   }
   if (selected.has('--macro-format') && !selected.has('--macro-file')) {
     fail('--macro-format requires --macro-file');
+  }
+  if (selected.has('--auth-macro-file') !== selected.has('--auth-verification-file')) {
+    fail('--auth-macro-file and --auth-verification-file must be supplied together');
+  }
+  if (selected.has('--auth-macro-format') && !selected.has('--auth-macro-file')) {
+    fail('--auth-macro-format requires --auth-macro-file');
+  }
+  if (selected.has('--auth-macro-file') && selected.has('--macro-file')) {
+    fail('--auth-macro-file cannot be combined with exclusive --macro-file');
   }
   validateAgentArgs(selected);
   return parsed;
@@ -613,7 +626,7 @@ function run(env = process.env, dependencies = {}) {
   const packageSpec = resolvePackageSpec(
     workspace,
     env.PTK_INPUT_PENTESTKIT_PACKAGE || '',
-    env.PTK_INPUT_PENTESTKIT_VERSION || '9.9.8'
+    env.PTK_INPUT_PENTESTKIT_VERSION || '10.0.0'
   );
 
   const runnerTemp = realDirectory(path.resolve(env.RUNNER_TEMP || os.tmpdir()), 'RUNNER_TEMP');

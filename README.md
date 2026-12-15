@@ -92,7 +92,7 @@ releases.
 | `output-dir` | `.ptk/artifacts` | PTK artifact directory inside the workspace. |
 | `working-directory` | `.` | Existing application directory inside the workspace. |
 | `node-version` | `24` | Node.js version used by the Action. |
-| `pentestkit-version` | `9.9.8` | Exact npm package version. Tags and ranges are rejected. |
+| `pentestkit-version` | `10.0.0` | Exact npm package version. Tags and ranges are rejected. |
 | `pentestkit-package` | empty | Workspace-local `.tgz` used to validate an Agent package before npm publication. |
 | `install-browsers` | `true` | Install Chromium and Linux browser dependencies through Playwright. |
 | `extra-args` | empty | Reviewed `ptk-scan` macro, crawl, scenario, authentication, and provider-agent controls, one argument per line. |
@@ -130,7 +130,8 @@ reviewed.
 
 Supported scan controls are:
 
-- macro, scenario and route-hint files contained inside `GITHUB_WORKSPACE`;
+- macro, authentication-macro, verification, profile, scenario and route-hint
+  files contained inside `GITHUB_WORKSPACE`;
 - optional `--macro-format`: `auto`, `ptk-flow`, `json`, `xml`, `zest`, `side`,
   or `chrome-recorder` (requires `--macro-file`);
 - scenario continuation, persona selection, and environment-variable-based
@@ -165,9 +166,112 @@ through named environment variables instead:
 The Action owns target, engines, browser, report paths, threshold behavior, and
 strict PTK completion flags. It also forces site memory off so jobs do not
 silently read or persist cross-run target state. Config replacement, custom
-browser/extension/profile paths, output or lifecycle overrides, direct
+browser/extension/browser-profile paths (`--profile-dir`), output or lifecycle overrides, direct
 credentials, aggressive/destructive modes, and unknown options fail before the
 scan starts.
+
+### Authentication profiles
+
+Use `--profile-file` for an Agent crawl-data profile, and `--persona` to select
+its persona. This is input data, not a persistent browser profile. It can supply
+custom form values, security-question answers or TOTP configuration used by your
+scenario. See the [authentication configuration guide](https://github.com/ptklabs/ptk-agent/blob/main/docs/npm/authenticated-scans.md)
+for each authentication type and its supported profile fields.
+
+For sensitive values, create the profile from GitHub secrets in a trusted job,
+outside the scan artifact directory. For example, these steps provide a
+`firstSchool` value referenced by your login scenario:
+
+```yaml
+- name: Prepare authentication profile
+  env:
+    PTK_SECURITY_ANSWER: ${{ secrets.PTK_SECURITY_ANSWER }}
+  run: |
+    node <<'NODE'
+    const fs = require('node:fs');
+    if (!process.env.PTK_SECURITY_ANSWER) throw new Error('Missing security answer');
+    fs.mkdirSync('.ptk-private', { recursive: true, mode: 0o700 });
+    fs.writeFileSync('.ptk-private/auth-profile.json', JSON.stringify({
+      version: 'ptk-crawl-data-v1',
+      activePersonaId: 'buyer',
+      personas: [{ id: 'buyer', values: { firstSchool: process.env.PTK_SECURITY_ANSWER } }]
+    }), { mode: 0o600 });
+    NODE
+
+- name: Run authenticated scan
+  uses: ptklabs/ptk-action@v1
+  env:
+    PTK_SCAN_USERNAME: ${{ secrets.PTK_SCAN_USERNAME }}
+    PTK_SCAN_PASSWORD: ${{ secrets.PTK_SCAN_PASSWORD }}
+  with:
+    target: http://127.0.0.1:3000
+    extra-args: |
+      --scenario
+      test/ptk-login.json
+      --profile-file
+      .ptk-private/auth-profile.json
+      --persona
+      buyer
+      --username-env
+      PTK_SCAN_USERNAME
+      --password-env
+      PTK_SCAN_PASSWORD
+      --include-secrets
+
+- name: Remove authentication profile
+  if: always()
+  run: |
+    node -e "require('node:fs').rmSync('.ptk-private/auth-profile.json', { force: true })"
+```
+
+The example uses the default working directory. Never commit, print, cache or
+upload the generated profile; restrict artifact uploads to the scan output
+directory. The Action passes the file path, not its contents, to the Agent.
+Do not supply secrets to jobs executing untrusted pull-request code.
+
+### Authentication macro followed by exploration
+
+Use `--auth-macro-file` with `--auth-verification-file` for login followed by a
+scenario, crawling or Agent exploration. Engines start before login, so login
+steps participate in scanning. Failed verification blocks continuation.
+The verification file must use the Agent's required authentication-verification
+schema; it is not another recording.
+
+```yaml
+- name: Authenticate with a recording, then explore
+  uses: ptklabs/ptk-action@v1
+  env:
+    PTK_MACRO_SECRET_USERNAME: ${{ secrets.PTK_SCAN_USERNAME }}
+    PTK_MACRO_SECRET_PASSWORD: ${{ secrets.PTK_SCAN_PASSWORD }}
+  with:
+    target: http://127.0.0.1:3000
+    engines: DAST,IAST,SAST,SCA
+    extra-args: |
+      --auth-macro-file
+      test/login.ptk.json
+      --auth-verification-file
+      test/auth-verification.json
+      --username-env
+      PTK_MACRO_SECRET_USERNAME
+      --include-secrets
+      --scenario
+      test/after-login.json
+```
+
+The recording must declare `USERNAME` and `PASSWORD` secret references for those
+environment names. Environment variables do not replace recorded literals.
+Omit `--scenario` to use normal crawling after verified login; provider controls
+can also be supplied. Optional `--auth-macro-format` accepts the same formats as
+`--macro-format`. Do not combine authentication macros with exclusive
+`--macro-file`. Missing paired files and incompatible options fail before
+package installation.
+
+For complete recording and verification examples, see
+[authentication macros](https://github.com/ptklabs/ptk-agent/blob/main/docs/npm/authenticated-scans.md#authentication-macro).
+
+Pin `pentestkit-version` to the exact package version used by your workflow for
+reproducible runs. Keep authentication profiles and recordings separate from
+scan artifacts, and supply credentials through GitHub secrets.
 
 ## Recorded macro scans
 
@@ -186,7 +290,7 @@ execution plan. The Action keeps its strict completion and report requirements.
     PTK_MACRO_VAR_EMAIL: ${{ vars.PTK_DEMO_EMAIL }}
   with:
     target: http://127.0.0.1:3001/
-    pentestkit-version: 9.9.9
+    pentestkit-version: 10.0.0
     engines: DAST,IAST,SAST,SCA
     extra-args: |
       --macro-file
@@ -195,9 +299,8 @@ execution plan. The Action keeps its strict completion and report requirements.
 
 Macro support requires both a macro-capable Agent CLI and the macro adapters in
 its bundled Auto artifact. Use Action `v1.1.0` or the maintained `v1` tag and
-select `pentestkit-version: 9.9.9` explicitly for macros. The Action's general
-default remains 9.9.8 for existing workflows. The workspace `.tgz` input can
-validate a candidate package before release.
+select `pentestkit-version: 10.0.0` explicitly for macros. The workspace `.tgz`
+input can validate a candidate package before release.
 
 Paths are relative to `working-directory`; absolute paths are allowed only
 inside `GITHUB_WORKSPACE`. Missing files, directories, duplicate options and
